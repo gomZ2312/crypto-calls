@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0f172a">
+<link rel="manifest" href="manifest.json"><link rel="icon" href="icon-192.png">
+<title>Crypto Calls</title>
+<style>
+body{margin:0;background:#0f172a;color:#e2e8f0;font:16px system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px}
+h1{font-size:22px;margin:4px 0}.sub{color:#94a3b8;font-size:13px}
+button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:12px;width:100%;font-size:16px;margin:12px 0}
+.card{background:#1e293b;border-radius:12px;padding:14px;margin-bottom:10px;border-left:6px solid #64748b}
+.BUY{border-color:#22c55e}.SELL{border-color:#ef4444}
+.top{display:flex;justify-content:space-between;font-size:18px;font-weight:700}
+.BUY .call{color:#4ade80}.SELL .call{color:#f87171}.WAIT .call{color:#cbd5e1}
+.row{margin-top:6px;font-size:14px}
+.tabs{display:flex;gap:6px}.tabs button{background:#334155;margin:8px 0}
+input{box-sizing:border-box;width:100%;padding:10px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:16px}
+.card[hidden]{display:none}
+</style></head><body><main>
+<h1>Crypto Calls</h1>
+<div class="sub" id="status">Loading...</div>
+<button id="refresh">Refresh</button>
+<input id="search" placeholder="Coin search (BTC)">
+<div class="tabs"><button data-f="ALL">ALL</button><button data-f="BUY">BUY</button><button data-f="SELL">SELL</button><button data-f="WAIT">WAIT</button></div>
+<div id="list"></div>
+<p class="sub">BUY = vaanga signal. SELL = kaiyila irundha vikka signal. WAIT = onnum panna vendam.
+Calls daily candle close aana apram maarum (India time kaalai 5:30).
+Idhu indicator signal mattum, guarantee illa. Nashtam varalam.</p>
+</main><script>
+const BACKUP=["BTC","ETH","SOL","BNB","XRP","ADA","DOGE","LINK"];
+const SKIP=new Set("USDT USDC DAI USDS USDE FDUSD TUSD PYUSD USD1 USDD USDG RLUSD BUSD EURC XAUT PAXG WBTC WETH WEETH STETH WSTETH WBETH CBBTC SUSDE SUSDS BSC-USD".split(" "));
+const API="https://data-api.binance.vision/api/v3/klines";
+
+const ema=(s,a)=>{let p;return s.map(x=>p=p===undefined?x:a*x+(1-a)*p)};
+const span=(s,n)=>ema(s,2/(n+1)), wilder=(s,n)=>ema(s,1/n);
+const roll=(s,n,f)=>s.map((_,i)=>i<n-1?NaN:f(s.slice(i-n+1,i+1)));
+const sum=a=>a.reduce((x,y)=>x+y,0), mean=a=>sum(a)/a.length;
+const max=a=>Math.max(...a), min=a=>Math.min(...a);
+const div=(a,b)=>b?a/b:NaN;
+const sign=x=>x>0?1:x<0?-1:0;
+const vote=(buy,sell)=>buy?1:sell?-1:0;
+
+// k: [{h,l,c,v}] oldest first. Returns values for the last closed candle.
+function analyse(k){
+  const n=k.length,i=n-1,h=k.map(x=>x.h),l=k.map(x=>x.l),c=k.map(x=>x.c),v=k.map(x=>x.v);
+  const tr=k.map((x,j)=>j?Math.max(x.h-x.l,Math.abs(x.h-c[j-1]),Math.abs(x.l-c[j-1])):x.h-x.l);
+  const atr=wilder(tr,14);
+  const up=h.map((x,j)=>j?x-h[j-1]:0), dn=l.map((x,j)=>j?l[j-1]-x:0);
+  const pdm=wilder(up.map((u,j)=>u>dn[j]&&u>0?u:0),14), mdm=wilder(dn.map((d,j)=>d>up[j]&&d>0?d:0),14);
+  const plus=pdm.map((x,j)=>100*div(x,atr[j])), minus=mdm.map((x,j)=>100*div(x,atr[j]));
+  const adx=wilder(plus.map((p,j)=>100*div(Math.abs(p-minus[j]),p+minus[j])||0),14);
+  const e20=span(c,20),e50=span(c,50),e200=span(c,200);
+  const e12=span(c,12),e26=span(c,26),macd=e12.map((x,j)=>x-e26[j]),sig=span(macd,9);
+  // Supertrend
+  let U=(h[0]+l[0])/2+3*atr[0], L=(h[0]+l[0])/2-3*atr[0], st=1;
+  for(let j=1;j<n;j++){
+    const mid=(h[j]+l[j])/2,u=mid+3*atr[j],d=mid-3*atr[j],pu=U,pl=L;
+    U=u<pu||c[j-1]>pu?u:pu; L=d>pl||c[j-1]<pl?d:pl;
+    if(c[j]>pu)st=1; else if(c[j]<pl)st=-1;
+  }
+  // Ichimoku cloud (shifted 26)
+  const mid=(end,len)=>(max(h.slice(end-len+1,end+1))+min(l.slice(end-len+1,end+1)))/2;
+  const q=i-26, a=(mid(q,9)+mid(q,26))/2, b=mid(q,52);
+  const trend=[sign(e20[i]-e50[i]),sign(c[i]-e200[i]),sign(macd[i]-sig[i]),sign(plus[i]-minus[i]),st,
+    vote(c[i]>Math.max(a,b),c[i]<Math.min(a,b))];
+  // Momentum
+  const delta=c.map((x,j)=>j?x-c[j-1]:0);
+  const g=wilder(delta.slice(1).map(x=>Math.max(x,0)),14), s=wilder(delta.slice(1).map(x=>Math.max(-x,0)),14);
+  const rsi=100*div(g[g.length-1],g[g.length-1]+s[s.length-1]);
+  const stoch=j=>{const lo=min(l.slice(j-13,j+1)),hi=max(h.slice(j-13,j+1));return 100*div(c[j]-lo,hi-lo)};
+  const K=stoch(i), D=(K+stoch(i-1)+stoch(i-2))/3, will=K-100;
+  const tp=k.map(x=>(x.h+x.l+x.c)/3), w=tp.slice(-20), m=mean(w);
+  const cci=div(tp[i]-m,0.015*mean(w.map(x=>Math.abs(x-m))));
+  const cw=c.slice(-20), cm=mean(cw), sd=Math.sqrt(sum(cw.map(x=>(x-cm)**2))/19);
+  const pb=div(c[i]-(cm-2*sd),4*sd);
+  const momentum=[vote(rsi>50&&rsi<70,rsi<45), vote(K>D&&K<80,K<D&&K>20),
+    vote(cci>0&&cci<200,cci<-100), vote(will>-50&&will<-10,will<-60),
+    sign(c[i]-c[i-10]), vote(pb>0.5&&pb<1,pb<0.4)];
+  // Volume
+  let o=0; const obv=delta.map((d,j)=>o+=sign(d)*v[j]), oe=span(obv,20);
+  let pos=0,neg=0;
+  for(let j=i-13;j<=i;j++){ if(tp[j]>tp[j-1])pos+=tp[j]*v[j]; if(tp[j]<tp[j-1])neg+=tp[j]*v[j]; }
+  const mfi=100*div(pos,pos+neg);
+  const mfv=k.map(x=>(div((x.c-x.l)-(x.h-x.c),x.h-x.l)||0)*x.v);
+  const cmf=div(sum(mfv.slice(-20)),sum(v.slice(-20)));
+  const vwap=div(sum(tp.slice(-24).map((x,j)=>x*v[n-24+j])),sum(v.slice(-24)));
+  const volume=[sign(obv[i]-oe[i]), vote(mfi>50&&mfi<80,mfi<40), sign(cmf)||0, sign(c[i]-vwap)];
+  const T=mean(trend), M=mean(momentum), V=mean(volume);
+  return {close:c[i],atr:atr[i],adx:adx[i],rsi,trend:T,momentum:M,volume:V,score:0.5*T+0.3*M+0.2*V};
+}
+
+function decide(x,greed){
+  if(x.score>=0.35&&x.adx>=18){
+    if(greed>=80) return ["WAIT","Signal nalla irukku, aana market-la extreme greed"];
+    return ["BUY","Indicators pala buy side"];
+  }
+  if(x.score<=-0.2) return ["SELL","Indicators weak aagudhu"];
+  return ["WAIT","Clear signal illa"];
+}
+
+const money=p=>"$"+p.toLocaleString("en-US",p>=1?{minimumFractionDigits:2,maximumFractionDigits:2}:{maximumSignificantDigits:4});
+const word=x=>x>0.2?"Strong":x<-0.2?"Weak":"Mixed";
+
+async function getJSON(url){
+  const r=await fetch(url,{cache:"no-store"});
+  if(!r.ok) throw new Error(r.status);
+  return r.json();
+}
+async function topCoins(){
+  try{
+    const [market,ticks]=await Promise.all([
+      getJSON("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=200"),
+      getJSON(API.replace("klines","ticker/price"))]);
+    const pairs=Object.fromEntries(ticks.map(t=>[t.symbol,+t.price]));
+    const top=market.filter(c=>!SKIP.has(c.symbol.toUpperCase())).slice(0,100);
+    // same ticker can mean a different coin, so the two prices must agree
+    const ok=top.filter(c=>Math.abs(pairs[c.symbol.toUpperCase()+"USDT"]/c.current_price-1)<0.1);
+    return {coins:[...new Set(ok.map(c=>c.symbol.toUpperCase()))],full:true};
+  }catch(e){return {coins:BACKUP,full:false}}
+}
+let busy=false, filter="ALL";
+function show(){
+  const q=document.getElementById("search").value.trim().toUpperCase();
+  for(const d of document.querySelectorAll(".card"))
+    d.hidden=!((filter==="ALL"||d.classList.contains(filter))&&d.dataset.coin.includes(q));
+}
+async function load(){
+  if(busy) return; busy=true;
+  try{ await update() } finally{ busy=false }
+}
+async function update(){
+  const status=document.getElementById("status"), list=document.getElementById("list");
+  status.textContent="Loading...";
+  let greed=null;
+  try{greed=+(await getJSON("https://api.alternative.me/fng/")).data[0].value}catch(e){}
+  const {coins,full}=await topCoins(), res=[];
+  const one=async coin=>{
+    try{
+      const raw=await getJSON(`${API}?symbol=${coin}USDT&interval=1d&limit=500`);
+      const k=raw.filter(r=>r[6]<Date.now()).map(r=>({h:+r[2],l:+r[3],c:+r[4],v:+r[5]}));
+      if(k.length<250||Date.now()-raw[raw.length-1][6]>3*864e5) return null;
+      const x=analyse(k), [call,why]=decide(x,greed);
+      return {coin,x,call,why,live:+raw[raw.length-1][4]};
+    }catch(e){return null}
+  };
+  for(let j=0;j<coins.length;j+=10){
+    res.push(...await Promise.all(coins.slice(j,j+10).map(one)));
+    status.textContent=`Loading ${res.length}/${coins.length}...`;
+  }
+  list.innerHTML="";
+  const good=res.filter(Boolean), order={BUY:0,SELL:1,WAIT:2};
+  good.sort((a,b)=>order[a.call]-order[b.call]||b.x.score-a.x.score);
+  for(const {coin,x,call,why,live} of good){
+    const levels=call==="BUY"?`<div class="row">Entry ~ ${money(live)} | Stop-loss ${money(live-2*x.atr)} | Target ${money(live+4*x.atr)}</div>`:"";
+    list.insertAdjacentHTML("beforeend",`<div class="card ${call}" data-coin="${coin}">
+      <div class="top"><span>${coin}</span><span class="call">${call}</span></div>
+      <div class="row">Price ${money(live)} | Score ${x.score.toFixed(2)} | RSI ${x.rsi.toFixed(0)}</div>
+      <div class="row">Trend ${word(x.trend)}, Momentum ${word(x.momentum)}, Volume ${word(x.volume)}</div>
+      ${levels}<div class="row sub">${why}</div></div>`);
+  }
+  const count=t=>good.filter(g=>g.call===t).length;
+  status.textContent=good.length
+    ?`Updated ${new Date().toLocaleString("en-IN")} | Fear & Greed: ${greed??"not available"} | ${full?"Top 100-la ":"Main coins mattum: "}${good.length} coins | BUY ${count("BUY")}, SELL ${count("SELL")}, WAIT ${count("WAIT")}`
+    :"Data load aagala. Internet check panni Refresh pannunga.";
+  show();
+}
+if(typeof document!=="undefined"){
+  document.getElementById("refresh").onclick=load;
+  document.getElementById("search").oninput=show;
+  for(const b of document.querySelectorAll(".tabs button")) b.onclick=()=>{filter=b.dataset.f;show()};
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)load()});
+  setInterval(load,15*60*1000);
+  load();
+}
+</script></body></html>
